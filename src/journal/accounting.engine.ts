@@ -1,48 +1,17 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { PlanSystem } from '../accounting-plans';
+import {
+  AccountBalance, AccountNature, BalanceSheet, IncomeStatement, PeriodAccountTotals,
+  balanceSheetFrom, incomeStatementFrom,
+} from './statement-builders';
 
-// ── Types ─────────────────────────────────────────────────────
+export type { AccountBalance, AccountNature, BalanceSheet, IncomeStatement, PeriodAccountTotals };
 
-export type AccountNature = 'debiteur' | 'crediteur';
-
-export interface AccountBalance {
-  account_id    : string;
-  account_code  : string;
-  account_label : string;
-  account_type  : string;
-  total_debit   : number;
-  total_credit  : number;
-  solde         : number;
-  nature        : AccountNature;
-}
-
-export interface IncomeStatement {
-  produits        : AccountBalance[];
-  charges         : AccountBalance[];
-  total_produits  : number;
-  total_charges   : number;
-  resultat_net    : number;
-  nature_resultat : 'benefice' | 'perte' | 'equilibre';
-}
-
-export interface BalanceSheet {
-  actif: {
-    immobilisations  : AccountBalance[];
-    stocks           : AccountBalance[];
-    creances         : AccountBalance[];
-    tresorerie       : AccountBalance[];
-    total_actif      : number;
-  };
-  passif: {
-    capitaux_propres      : AccountBalance[];
-    dettes_fournisseurs   : AccountBalance[];
-    dettes_fiscales_sociales: AccountBalance[];
-    emprunts              : AccountBalance[];
-    resultat_exercice     : number;
-    total_passif          : number;
-  };
-  is_balanced    : boolean;
-  ecart_bilan    : number;
+/** Période d'un état : dates incluses (la date de fin couvre toute la journée). */
+export interface StatementPeriod {
+  start: Date;
+  end  : Date;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -157,181 +126,83 @@ export class AccountingEngine {
   }
 
   // ══════════════════════════════════════════════════════════
-  //  4. COMPTE DE RÉSULTAT
-  //     Produits (7xx) - Charges (6xx) = Résultat Net
+  //  4. TOTAUX PAR COMPTE SUR UNE PÉRIODE
+  //     Écritures validées de l'exercice, datées du début à la fin
+  //     de la période (sans période : tout l'exercice).
+  // ══════════════════════════════════════════════════════════
+  async getPeriodTotals(
+    companyId    : string,
+    fiscalYearId : string,
+    period?      : StatementPeriod,
+  ): Promise<PeriodAccountTotals[]> {
+    const from = period?.start ?? new Date('1900-01-01T00:00:00Z');
+    // Fin de période incluse : jusqu'au lendemain 00:00 exclu
+    const to   = period ? new Date(Date.UTC(period.end.getUTCFullYear(), period.end.getUTCMonth(), period.end.getUTCDate() + 1))
+                        : new Date('9999-12-31T00:00:00Z');
+    const rows = await this.prisma.$queryRaw<any[]>`
+      SELECT
+        a.id    AS account_id,
+        a.code  AS code,
+        a.label AS label,
+        a.type  AS account_type,
+        COALESCE(SUM(jl.debit),  0)::float AS debit,
+        COALESCE(SUM(jl.credit), 0)::float AS credit
+      FROM journal_lines   jl
+      JOIN journal_entries je ON je.id = jl.entry_id
+      JOIN accounts        a  ON a.id  = jl.account_id
+      WHERE
+        jl.company_id         = ${companyId}
+        AND je.fiscal_year_id = ${fiscalYearId}
+        AND je.status         = 'validee'
+        AND je.entry_date    >= ${from}
+        AND je.entry_date     < ${to}
+      GROUP BY a.id, a.code, a.label, a.type
+      ORDER BY a.code
+    `;
+    return rows.map((r) => ({
+      account_id:   r.account_id,
+      code:         String(r.code).trim(),
+      label:        r.label,
+      account_type: r.account_type,
+      debit:        Number(r.debit),
+      credit:       Number(r.credit),
+    }));
+  }
+
+  private async systemOf(companyId: string): Promise<PlanSystem> {
+    const c = await this.prisma.company.findUnique({ where: { id: companyId }, select: { accounting_system: true } });
+    return (c?.accounting_system ?? 'ohada') as PlanSystem;
+  }
+
+  // ══════════════════════════════════════════════════════════
+  //  5. COMPTE DE RÉSULTAT (produits − charges sur la période)
   // ══════════════════════════════════════════════════════════
   async getIncomeStatement(
     companyId    : string,
     fiscalYearId : string,
+    period?      : StatementPeriod,
   ): Promise<IncomeStatement> {
-    const rows = await this.prisma.$queryRaw<any[]>`
-      SELECT
-        a.id          AS account_id,
-        a.code        AS account_code,
-        a.label       AS account_label,
-        a.type        AS account_type,
-        COALESCE(SUM(jl.debit),  0)::float AS total_debit,
-        COALESCE(SUM(jl.credit), 0)::float AS total_credit,
-        -- Solde selon le type
-        CASE
-          WHEN a.type = 'produit' THEN COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit), 0)
-          WHEN a.type = 'charge'  THEN COALESCE(SUM(jl.debit),  0) - COALESCE(SUM(jl.credit), 0)
-        END::float AS solde
-      FROM journal_lines   jl
-      JOIN journal_entries je ON je.id = jl.entry_id
-      JOIN accounts        a  ON a.id  = jl.account_id
-      WHERE
-        jl.company_id      = ${companyId}
-        AND je.fiscal_year_id  = ${fiscalYearId}
-        AND je.status          = 'validee'
-        AND a.type             IN ('charge', 'produit')
-      GROUP BY a.id, a.code, a.label, a.type
-      HAVING CASE
-        WHEN a.type = 'produit' THEN COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit), 0)
-        WHEN a.type = 'charge'  THEN COALESCE(SUM(jl.debit),  0) - COALESCE(SUM(jl.credit), 0)
-      END != 0
-      ORDER BY a.type DESC, a.code
-    `;
-
-    const toBalance = (row: any): AccountBalance => ({
-      account_id:    row.account_id,
-      account_code:  row.account_code,
-      account_label: row.account_label,
-      account_type:  row.account_type,
-      total_debit:   Number(row.total_debit),
-      total_credit:  Number(row.total_credit),
-      solde:         Math.abs(Number(row.solde)),
-      nature:        row.account_type === 'produit' ? 'crediteur' : 'debiteur',
-    });
-
-    const produits = rows.filter((r) => r.account_type === 'produit').map(toBalance);
-    const charges  = rows.filter((r) => r.account_type === 'charge').map(toBalance);
-
-    const total_produits = produits.reduce((s, r) => s + r.solde, 0);
-    const total_charges  = charges.reduce((s, r)  => s + r.solde, 0);
-    const resultat_net   = total_produits - total_charges;
-
-    return {
-      produits,
-      charges,
-      total_produits,
-      total_charges,
-      resultat_net,
-      nature_resultat:
-        resultat_net > 0 ? 'benefice' :
-        resultat_net < 0 ? 'perte'    : 'equilibre',
-    };
+    const [rows, system] = await Promise.all([
+      this.getPeriodTotals(companyId, fiscalYearId, period),
+      this.systemOf(companyId),
+    ]);
+    return incomeStatementFrom(rows, system);
   }
 
   // ══════════════════════════════════════════════════════════
-  //  5. BILAN
-  //     Actif (2xx+3xx+4x1+5xx) vs Passif (1xx+4x0+44x+16x)
-  //     + Résultat Net intégré au passif
+  //  6. BILAN à la date de fin de période
+  //     (cumul depuis le début de l'exercice, résultat inclus)
   // ══════════════════════════════════════════════════════════
   async getBalanceSheet(
     companyId    : string,
     fiscalYearId : string,
+    period?      : StatementPeriod,
   ): Promise<BalanceSheet> {
-    const rows = await this.prisma.$queryRaw<any[]>`
-      SELECT
-        a.id          AS account_id,
-        a.code        AS account_code,
-        a.label       AS account_label,
-        a.type        AS account_type,
-        COALESCE(SUM(jl.debit),  0)::float AS total_debit,
-        COALESCE(SUM(jl.credit), 0)::float AS total_credit,
-        CASE
-          WHEN a.type IN ('actif', 'tresorerie')
-               THEN COALESCE(SUM(jl.debit), 0)  - COALESCE(SUM(jl.credit), 0)
-          WHEN a.type = 'passif'
-               THEN COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit),  0)
-        END::float AS solde_net
-      FROM journal_lines   jl
-      JOIN journal_entries je ON je.id = jl.entry_id
-      JOIN accounts        a  ON a.id  = jl.account_id
-      WHERE
-        jl.company_id      = ${companyId}
-        AND je.fiscal_year_id  = ${fiscalYearId}
-        AND je.status          = 'validee'
-        AND a.type             IN ('actif', 'passif', 'tresorerie')
-      GROUP BY a.id, a.code, a.label, a.type
-      HAVING ABS(CASE
-        WHEN a.type IN ('actif', 'tresorerie')
-             THEN COALESCE(SUM(jl.debit), 0)  - COALESCE(SUM(jl.credit), 0)
-        WHEN a.type = 'passif'
-             THEN COALESCE(SUM(jl.credit), 0) - COALESCE(SUM(jl.debit),  0)
-      END) > 0.001
-      ORDER BY a.type DESC, a.code
-    `;
-
-    // Résultat net de l'exercice (pour l'intégrer au passif)
-    const { resultat_net } = await this.getIncomeStatement(companyId, fiscalYearId);
-
-    const toBalance = (row: any): AccountBalance => ({
-      account_id:    row.account_id,
-      account_code:  row.account_code,
-      account_label: row.account_label,
-      account_type:  row.account_type,
-      total_debit:   Number(row.total_debit),
-      total_credit:  Number(row.total_credit),
-      solde:         Math.abs(Number(row.solde_net)),
-      nature:        ['actif', 'tresorerie'].includes(row.account_type)
-                       ? 'debiteur' : 'crediteur',
-    });
-
-    // ── Classification ACTIF ──────────────────────────────
-    const byPrefix = (prefixes: string[]) =>
-      rows
-        .filter((r) => prefixes.some((p) => r.account_code.startsWith(p)))
-        .map(toBalance);
-
-    const immobilisations = byPrefix(['2']);
-    const stocks          = byPrefix(['3']);
-    const creances        = rows
-      .filter((r) => ['411', '409', '445', '4455', '4456'].some((p) => r.account_code.startsWith(p)))
-      .map(toBalance);
-    const tresorerie      = rows
-      .filter((r) => r.account_type === 'tresorerie')
-      .map(toBalance);
-
-    const total_actif =
-      [...immobilisations, ...stocks, ...creances, ...tresorerie]
-        .reduce((s, r) => s + r.solde, 0);
-
-    // ── Classification PASSIF ─────────────────────────────
-    const capitaux_propres        = byPrefix(['10', '11', '12', '13', '101', '111', '121']);
-    const dettes_fournisseurs     = byPrefix(['401', '408']);
-    const dettes_fiscales_sociales = byPrefix(['42', '43', '44']);
-    const emprunts                = byPrefix(['16']);
-
-    const total_passif_comptes =
-      [...capitaux_propres, ...dettes_fournisseurs, ...dettes_fiscales_sociales, ...emprunts]
-        .reduce((s, r) => s + r.solde, 0);
-
-    // Résultat net s'ajoute au passif (bénéfice = +passif, perte = -passif)
-    const total_passif = total_passif_comptes + resultat_net;
-
-    const ecart = Math.abs(total_actif - total_passif);
-
-    return {
-      actif: {
-        immobilisations,
-        stocks,
-        creances,
-        tresorerie,
-        total_actif,
-      },
-      passif: {
-        capitaux_propres,
-        dettes_fournisseurs,
-        dettes_fiscales_sociales,
-        emprunts,
-        resultat_exercice: resultat_net,
-        total_passif,
-      },
-      is_balanced: ecart < 0.01,
-      ecart_bilan: ecart,
-    };
+    const [rows, system] = await Promise.all([
+      this.getPeriodTotals(companyId, fiscalYearId, period),
+      this.systemOf(companyId),
+    ]);
+    return balanceSheetFrom(rows, system);
   }
 
   // ══════════════════════════════════════════════════════════

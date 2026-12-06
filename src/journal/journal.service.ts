@@ -3,14 +3,36 @@ import {
   ForbiddenException, BadRequestException, Logger,
 } from '@nestjs/common';
 import { PrismaService }    from '../prisma/prisma.service';
-import { AccountingEngine } from './accounting.engine';
+import { AccountingEngine, PeriodAccountTotals } from './accounting.engine';
+import { balanceSheetFrom, incomeStatementFrom } from './statement-builders';
+import { buildSyscohadaBalanceSheet, buildSyscohadaIncomeStatement } from './syscohada-statements';
+import { PlanSystem } from '../accounting-plans';
 import { PlanLimitsService } from '../common/plan/plan-limits.service';
 import {
   CreateJournalEntryDto,
   UpdateJournalEntryDto,
   FilterEntriesDto,
   ReverseEntryDto,
+  StatementPeriodQueryDto,
 } from './dto/journal.dto';
+
+// ── Périodes des états financiers ─────────────────────────────
+interface Period { fiscal_year_id: string; fiscal_year_label: string; start: Date; end: Date }
+interface ResolvedPeriods { n: Period; n1: Period | null; n1_reason: string | null }
+
+const describePeriod = (p: Period) => ({
+  fiscal_year_id:    p.fiscal_year_id,
+  fiscal_year_label: p.fiscal_year_label,
+  start_date:        p.start.toISOString().slice(0, 10),
+  end_date:          p.end.toISOString().slice(0, 10),
+});
+
+/** Même date un an plus tôt (29 février → 28 février). */
+function minusOneYear(d: Date): Date {
+  const y = d.getUTCFullYear() - 1, m = d.getUTCMonth();
+  const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), lastDay)));
+}
 
 @Injectable()
 export class JournalService {
@@ -469,16 +491,83 @@ export class JournalService {
 
   // ══════════════════════════════════════════════════════════
   //  ÉTATS FINANCIERS (délégués au moteur comptable)
+  //  Période N (dates libres dans l'exercice) et colonne N-1.
+  //  Pour une entreprise SYSCOHADA, l'état par postes de la liasse
+  //  (champ `syscohada`) porte les deux colonnes.
   // ══════════════════════════════════════════════════════════
 
-  async getIncomeStatement(companyId: string, fiscalYearId: string) {
-    await this.checkFiscalYearAccess(companyId, fiscalYearId);
-    return this.engine.getIncomeStatement(companyId, fiscalYearId);
+  async getIncomeStatement(companyId: string, fiscalYearId: string, q: StatementPeriodQueryDto = {}) {
+    const periods = await this.resolvePeriods(companyId, fiscalYearId, q, false);
+    return this.buildStatement(companyId, periods, 'income');
   }
 
-  async getBalanceSheet(companyId: string, fiscalYearId: string) {
-    await this.checkFiscalYearAccess(companyId, fiscalYearId);
-    return this.engine.getBalanceSheet(companyId, fiscalYearId);
+  async getBalanceSheet(companyId: string, fiscalYearId: string, q: StatementPeriodQueryDto = {}) {
+    // Le bilan est un cumul depuis le début de l'exercice jusqu'à la date d'arrêté
+    const periods = await this.resolvePeriods(companyId, fiscalYearId, q, true);
+    return this.buildStatement(companyId, periods, 'balance');
+  }
+
+  private async buildStatement(companyId: string, periods: ResolvedPeriods, kind: 'income' | 'balance') {
+    const { n, n1 } = periods;
+    const [rowsN, rowsN1, system] = await Promise.all([
+      this.engine.getPeriodTotals(companyId, n.fiscal_year_id, n),
+      n1 ? this.engine.getPeriodTotals(companyId, n1.fiscal_year_id, n1) : Promise.resolve(null),
+      this.companySystem(companyId),
+    ]);
+    const sys = system as PlanSystem;
+    const build = (rows: PeriodAccountTotals[]) =>
+      kind === 'income' ? incomeStatementFrom(rows, sys) : balanceSheetFrom(rows, sys);
+
+    const out: any = {
+      ...build(rowsN),
+      period:   describePeriod(n),
+      previous: rowsN1 && n1 ? { ...build(rowsN1), period: describePeriod(n1) } : null,
+      previous_unavailable_reason: periods.n1_reason,
+      system: sys,
+    };
+    if (sys === 'ohada') {
+      out.syscohada = kind === 'income'
+        ? buildSyscohadaIncomeStatement(rowsN, rowsN1)
+        : buildSyscohadaBalanceSheet(rowsN, rowsN1);
+    }
+    return out;
+  }
+
+  /** Périodes N et N-1 d'un état, contrôlées par rapport aux exercices. */
+  private async resolvePeriods(
+    companyId: string, fiscalYearId: string, q: StatementPeriodQueryDto, cumulative: boolean,
+  ): Promise<ResolvedPeriods> {
+    const fy = await this.checkFiscalYearAccess(companyId, fiscalYearId);
+    const day = (s: string) => new Date(`${s.slice(0, 10)}T00:00:00Z`);
+    const fr  = (d: Date) => d.toISOString().slice(0, 10).split('-').reverse().join('/');
+
+    const end   = q.end_date ? day(q.end_date) : fy.end_date;
+    const start = cumulative || !q.start_date ? fy.start_date : day(q.start_date);
+    if (start > end) throw new BadRequestException('La date de début doit précéder la date de fin.');
+    if (start < fy.start_date || end > fy.end_date) {
+      throw new BadRequestException(
+        `La période doit être comprise dans l'exercice « ${fy.label} » (du ${fr(fy.start_date)} au ${fr(fy.end_date)}).`,
+      );
+    }
+    const n: Period = { fiscal_year_id: fy.id, fiscal_year_label: fy.label, start, end };
+
+    if (q.compare === false) return { n, n1: null, n1_reason: null };
+
+    // N-1 : dates données, sinon les mêmes dates un an plus tôt
+    const end1 = q.compare_end_date ? day(q.compare_end_date) : minusOneYear(end);
+    const fy1 = await this.prisma.fiscalYear.findFirst({
+      where: { company_id: companyId, start_date: { lte: end1 }, end_date: { gte: end1 } },
+      orderBy: { start_date: 'desc' },
+    });
+    if (!fy1) {
+      return { n, n1: null, n1_reason: `Aucun exercice ne couvre le ${fr(end1)} : colonne N-1 non disponible.` };
+    }
+    let start1 = cumulative ? fy1.start_date
+      : q.compare_start_date ? day(q.compare_start_date)
+      : minusOneYear(start);
+    if (start1 < fy1.start_date) start1 = fy1.start_date;
+    if (start1 > end1) throw new BadRequestException('La période N-1 : la date de début doit précéder la date de fin.');
+    return { n, n1: { fiscal_year_id: fy1.id, fiscal_year_label: fy1.label, start: start1, end: end1 }, n1_reason: null };
   }
 
   async getDashboard(companyId: string, fiscalYearId: string) {

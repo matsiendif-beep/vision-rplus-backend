@@ -12,7 +12,10 @@ import {
   UpdateJournalEntryDto,
   FilterEntriesDto,
   ReverseEntryDto,
+  StatementPeriodQueryDto,
+  ImportTrialBalanceDto,
 } from './dto/journal.dto';
+import { TrialBalanceService } from './trial-balance.service';
 import { JwtAuthGuard }       from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
 import { GetUser }            from '../common/decorators';
@@ -22,7 +25,10 @@ import { GetUser }            from '../common/decorators';
 @UseGuards(JwtAuthGuard, CompanyAccessGuard)
 @Controller('companies/:companyId')
 export class JournalController {
-  constructor(private readonly service: JournalService) {}
+  constructor(
+    private readonly service: JournalService,
+    private readonly trialBalance: TrialBalanceService,
+  ) {}
 
   // ══════════════════════════════════════════════════════════
   //  JOURNAL — ÉCRITURES
@@ -161,28 +167,49 @@ export class JournalController {
     return this.service.reverseEntry(entryId, companyId, userId, dto);
   }
 
+  // POST /companies/:companyId/fiscal-years/:fiscalYearId/trial-balance/import
+  @Post('fiscal-years/:fiscalYearId/trial-balance/import')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Importer une balance des comptes (Sage, Excel ou CSV) : crée une écriture de soldes validée (journal OD) dans l’exercice choisi, avec le rapport des comptes non reconnus' })
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
+  importTrialBalance(
+    @Param('companyId')    companyId: string,
+    @Param('fiscalYearId') fiscalYearId: string,
+    @GetUser('id') userId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @Body() dto: ImportTrialBalanceDto,
+  ) {
+    if (!file) throw new BadRequestException('Aucun fichier fourni');
+    return this.trialBalance.importBalance(companyId, userId, fiscalYearId, file.buffer, {
+      date: dto.date, dry_run: dto.dry_run, filename: file.originalname,
+    });
+  }
+
   // ══════════════════════════════════════════════════════════
   //  ÉTATS FINANCIERS
   // ══════════════════════════════════════════════════════════
 
   // GET /companies/:companyId/fiscal-years/:fiscalYearId/income-statement
   @Get('fiscal-years/:fiscalYearId/income-statement')
-  @ApiOperation({ summary: 'Compte de résultat automatique (Produits - Charges)' })
+  @ApiOperation({ summary: 'Compte de résultat sur une période (start_date, end_date), avec colonne N-1 ; postes SYSCOHADA pour une entreprise OHADA' })
   getIncomeStatement(
     @Param('companyId')    companyId: string,
     @Param('fiscalYearId') fiscalYearId: string,
+    @Query() q: StatementPeriodQueryDto,
   ) {
-    return this.service.getIncomeStatement(companyId, fiscalYearId);
+    return this.service.getIncomeStatement(companyId, fiscalYearId, q);
   }
 
   // GET /companies/:companyId/fiscal-years/:fiscalYearId/balance-sheet
   @Get('fiscal-years/:fiscalYearId/balance-sheet')
-  @ApiOperation({ summary: 'Bilan comptable automatique (Actif / Passif)' })
+  @ApiOperation({ summary: 'Bilan à la date end_date (cumul depuis le début de l’exercice), avec colonne N-1 ; postes SYSCOHADA pour une entreprise OHADA' })
   getBalanceSheet(
     @Param('companyId')    companyId: string,
     @Param('fiscalYearId') fiscalYearId: string,
+    @Query() q: StatementPeriodQueryDto,
   ) {
-    return this.service.getBalanceSheet(companyId, fiscalYearId);
+    return this.service.getBalanceSheet(companyId, fiscalYearId, q);
   }
 
   // GET /companies/:companyId/fiscal-years/:fiscalYearId/dashboard

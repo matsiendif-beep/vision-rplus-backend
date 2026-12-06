@@ -1,7 +1,7 @@
 import {
   IsString, IsEnum, IsOptional,
   IsDateString, IsArray, ValidateNested,
-  IsNumber, Min, MaxLength, IsUUID,
+  IsNumber, Min, MaxLength, IsUUID, IsBoolean,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { PartialType }     from '@nestjs/mapped-types';
@@ -121,4 +121,50 @@ export class ReverseEntryDto {
   @IsOptional()
   @IsString()
   libelle?: string;
+}
+
+// ── Période des états financiers (N et N-1) ──────────────────
+const toBool = ({ value }: { value: any }) =>
+  value === undefined || value === '' ? undefined : !['false', '0', 'non', 'no'].includes(String(value).toLowerCase());
+
+export class StatementPeriodQueryDto {
+  @ApiProperty({ required: false, example: '2026-01-01', description: 'Début de période (défaut : début de l’exercice). Ignoré par le bilan, toujours cumulé depuis le début de l’exercice.' })
+  @IsOptional()
+  @IsDateString()
+  start_date?: string;
+
+  @ApiProperty({ required: false, example: '2026-09-30', description: 'Fin de période / date d’arrêté (défaut : fin de l’exercice)' })
+  @IsOptional()
+  @IsDateString()
+  end_date?: string;
+
+  @ApiProperty({ required: false, default: true, description: 'Ajouter la colonne N-1 (défaut : oui, si un exercice couvre la période de comparaison)' })
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  compare?: boolean;
+
+  @ApiProperty({ required: false, example: '2025-01-01', description: 'Début de la période N-1 (défaut : début de période moins un an)' })
+  @IsOptional()
+  @IsDateString()
+  compare_start_date?: string;
+
+  @ApiProperty({ required: false, example: '2025-09-30', description: 'Fin de la période N-1 (défaut : fin de période moins un an)' })
+  @IsOptional()
+  @IsDateString()
+  compare_end_date?: string;
+}
+
+// ── Import d'une balance des comptes ─────────────────────────
+export class ImportTrialBalanceDto {
+  @ApiProperty({ required: false, example: '2025-09-30', description: 'Date de l’écriture de soldes (défaut : date lue dans le fichier, sinon fin de l’exercice)' })
+  @IsOptional()
+  @IsDateString()
+  date?: string;
+
+  @ApiProperty({ required: false, default: false, description: 'Contrôler le fichier sans rien enregistrer' })
+  @IsOptional()
+  @Transform(toBool)
+  @IsBoolean()
+  dry_run?: boolean;
 }
