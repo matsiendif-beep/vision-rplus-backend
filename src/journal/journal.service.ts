@@ -681,25 +681,36 @@ export class JournalService {
     const yearOf = (d: Date) => openYears.find((fy) => d >= fy.start_date && d <= fy.end_date);
 
     // Charger tous les comptes de l'entreprise (y compris système)
+    const system = await this.companySystem(companyId);
     const accounts = await this.prisma.account.findMany({
       where: {
         is_active: true,
-        OR: [{ company_id: companyId }, { company_id: null, system: await this.companySystem(companyId) }],
+        OR: [{ company_id: companyId }, { company_id: null, system }],
       },
-      select: { id: true, code: true, label: true },
+      select: { id: true, code: true, label: true, type: true },
     });
     // Si un numéro existe en double (ancien libellé conservé + compte officiel),
     // l'import utilise le compte officiel : les anciens passent en premier et sont écrasés.
     accounts.sort((a, b) => Number(b.label.includes('(ancien libellé')) - Number(a.label.includes('(ancien libellé')));
     const accountByCode = new Map(accounts.map((a) => [a.code.trim(), a.id]));
+    const accountMeta   = new Map(accounts.map((a) => [a.code.trim(), a]));
 
-    // Résolution par préfixe décroissant : '706100' → '7061' → '706' → '70'
-    const resolveAccount = (code: string): string | undefined => {
+    // Compte absent du plan : il est créé comme sous-compte du compte parent le plus proche
+    // ('52110001' sous '5211'). Le verser dans le parent compenserait les soldes de sens
+    // contraires (une banque débitrice et une banque créditrice) et fausserait le bilan.
+    const newAccounts = new Map<string, { code: string; label: string; type: any; parent_code: string }>();
+    const resolveAccount = (code: string, label?: string): string | undefined => {
       const trimmed = code.trim();
       if (accountByCode.has(trimmed)) return accountByCode.get(trimmed);
+      if (newAccounts.has(trimmed)) return `new:${trimmed}`;
+      if (!/^\d[\dA-Za-z]*$/.test(trimmed)) return undefined;
       for (let len = trimmed.length - 1; len >= 2; len--) {
-        const prefix = trimmed.slice(0, len);
-        if (accountByCode.has(prefix)) return accountByCode.get(prefix);
+        const parent = accountMeta.get(trimmed.slice(0, len));
+        if (!parent) continue;
+        // Libellé : celui de la ligne, sans le préfixe « Balance du … au … - » d'un export de balance
+        const own = (label ?? '').replace(/^Balance du .*? au \d{1,2}\/\d{1,2}\/\d{2,4}\s*-\s*/i, '').trim();
+        newAccounts.set(trimmed, { code: trimmed, label: (own || parent.label).slice(0, 255), type: parent.type, parent_code: parent.code });
+        return `new:${trimmed}`;
       }
       return undefined;
     };
@@ -720,7 +731,7 @@ export class JournalService {
         continue;
       }
 
-      const accountId = resolveAccount(compte);
+      const accountId = resolveAccount(compte, tiers || libelle);
       if (!accountId) {
         errors.push(`Ligne ${i + 1}: compte "${compte}" introuvable (ni exact ni par préfixe)`);
         continue;
@@ -790,9 +801,28 @@ export class JournalService {
 
     // Créer toutes les écritures valides en UNE SEULE transaction (beaucoup plus rapide)
     let created = 0;
+    let createdAccounts = 0;
     if (validGroups.length > 0) {
       await this.prisma.$transaction(
         async (tx) => {
+          // Sous-comptes à créer (seulement ceux des pièces retenues)
+          const needed = [...newAccounts.values()].filter((a) =>
+            validGroups.some((g) => g.groupRows.some((r) => r.compte.trim() === a.code)));
+          if (needed.length) {
+            await tx.account.createMany({
+              data: needed.map((a) => ({
+                company_id: companyId, code: a.code, label: a.label, type: a.type,
+                system, parent_code: a.parent_code, is_detail: true,
+              })),
+              skipDuplicates: true,
+            });
+            const rows = await tx.account.findMany({
+              where: { company_id: companyId, system, code: { in: needed.map((a) => a.code) } },
+              select: { id: true, code: true },
+            });
+            for (const a of rows) accountByCode.set(a.code, a.id);
+            createdAccounts = needed.length;
+          }
           for (const { first, groupRows, totalDebit, totalCredit, entryDate, fiscalYearId } of validGroups) {
             const entry = await tx.journalEntry.create({
               data: {
@@ -813,7 +843,7 @@ export class JournalService {
               data: groupRows.map((r, idx) => ({
                 entry_id:   entry.id,
                 company_id: companyId,
-                account_id: resolveAccount(r.compte)!,
+                account_id: accountByCode.get(r.compte.trim()) ?? resolveAccount(r.compte)!,
                 libelle:    r.tiers || r.libelle || null,
                 debit:      r.debit,
                 credit:     r.credit,
@@ -828,8 +858,8 @@ export class JournalService {
       );
     }
 
-    this.logger.log(`Import CSV: ${created} écritures créées, ${skipped} ignorées, ${errors.length} erreurs`);
-    return { created, skipped, errors };
+    this.logger.log(`Import CSV: ${created} écritures créées, ${createdAccounts} comptes créés, ${skipped} ignorées, ${errors.length} erreurs`);
+    return { created, skipped, errors, created_accounts: createdAccounts };
   }
 
   // ══════════════════════════════════════════════════════════
