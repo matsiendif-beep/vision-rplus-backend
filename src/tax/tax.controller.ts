@@ -1,9 +1,12 @@
 import {
   Controller, Get, Post, Patch, Body, Param,
-  UseGuards, HttpCode, HttpStatus,
+  UseGuards, HttpCode, HttpStatus, Res,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { TaxService }            from './tax.service';
+import { DsfExportService }      from './dsf-export.service';
+import { Throttle }              from '@nestjs/throttler';
+import type { Response }         from 'express';
 import { JwtAuthGuard }          from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard }    from '../common/guards/company-access.guard';
 import { GetUser }               from '../common/decorators';
@@ -16,7 +19,7 @@ import {
 @UseGuards(JwtAuthGuard, CompanyAccessGuard)
 @Controller('companies/:companyId')
 export class TaxController {
-  constructor(private readonly service: TaxService) {}
+  constructor(private readonly service: TaxService, private readonly dsf: DsfExportService) {}
 
   @Get('tax-declarations')
   @ApiOperation({ summary: 'Lister les déclarations fiscales' })
@@ -62,5 +65,20 @@ export class TaxController {
     @Body() dto: GenerateDsfDto,
   ) {
     return this.service.generateDsf(companyId, dto.fiscal_year_id);
+  }
+
+  // ── DSF — Fichier Excel au format de la liasse (système normal) ──
+  @Get('fiscal-years/:fiscalYearId/dsf.xlsx')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Télécharger la DSF SYSCOHADA (bilan, compte de résultat, contrôles) en Excel' })
+  async downloadDsf(
+    @Param('companyId') companyId: string,
+    @Param('fiscalYearId') fiscalYearId: string,
+    @Res() res: Response,
+  ) {
+    const { filename, buffer } = await this.dsf.export(companyId, fiscalYearId);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
   }
 }
