@@ -671,12 +671,14 @@ export class JournalService {
       return fr ? `${fr[3]}-${fr[2].padStart(2, '0')}-${fr[1].padStart(2, '0')}` : s;
     };
 
-    // Trouver le fiscal year ouvert
-    const fiscalYear = await this.prisma.fiscalYear.findFirst({
+    // Exercices ouverts : chaque pièce va dans celui qui contient sa date
+    // (une balance 2025 et une balance 2026 s'importent sans changer d'exercice)
+    const openYears = await this.prisma.fiscalYear.findMany({
       where: { company_id: companyId, is_closed: false },
       orderBy: { start_date: 'desc' },
     });
-    if (!fiscalYear) throw new BadRequestException('Aucun exercice fiscal ouvert trouvé');
+    if (!openYears.length) throw new BadRequestException('Aucun exercice fiscal ouvert trouvé');
+    const yearOf = (d: Date) => openYears.find((fy) => d >= fy.start_date && d <= fy.end_date);
 
     // Charger tous les comptes de l'entreprise (y compris système)
     const accounts = await this.prisma.account.findMany({
@@ -747,7 +749,7 @@ export class JournalService {
     }
 
     // Pré-valider tous les groupes avant d'écrire en base
-    type ValidGroup = { first: CsvRow; groupRows: CsvRow[]; totalDebit: number; totalCredit: number; entryDate: Date };
+    type ValidGroup = { first: CsvRow; groupRows: CsvRow[]; totalDebit: number; totalCredit: number; entryDate: Date; fiscalYearId: string };
     const validGroups: ValidGroup[] = [];
     let skipped = 0;
 
@@ -755,9 +757,10 @@ export class JournalService {
       const first     = groupRows[0];
       const entryDate = new Date(first.date);
 
-      if (entryDate < fiscalYear.start_date || entryDate > fiscalYear.end_date) {
+      const fiscalYear = yearOf(entryDate);
+      if (!fiscalYear) {
         skipped++;
-        errors.push(`Pièce "${first.piece || first.libelle}" du ${first.date} — hors exercice, ignorée`);
+        errors.push(`Pièce "${first.piece || first.libelle}" du ${first.date} — aucun exercice ouvert ne couvre cette date (créez-le dans « Mes entreprises »), ignorée`);
         continue;
       }
 
@@ -776,7 +779,7 @@ export class JournalService {
         continue;
       }
 
-      validGroups.push({ first, groupRows, totalDebit, totalCredit, entryDate });
+      validGroups.push({ first, groupRows, totalDebit, totalCredit, entryDate, fiscalYearId: fiscalYear.id });
     }
 
     // Plan Gratuit : l'import est refusé en entier s'il dépasse le quota du mois
@@ -790,11 +793,11 @@ export class JournalService {
     if (validGroups.length > 0) {
       await this.prisma.$transaction(
         async (tx) => {
-          for (const { first, groupRows, totalDebit, totalCredit, entryDate } of validGroups) {
+          for (const { first, groupRows, totalDebit, totalCredit, entryDate, fiscalYearId } of validGroups) {
             const entry = await tx.journalEntry.create({
               data: {
                 company_id:     companyId,
-                fiscal_year_id: fiscalYear.id,
+                fiscal_year_id: fiscalYearId,
                 journal_type:   first.journal_type as any,
                 entry_date:     entryDate,
                 libelle:        first.libelle,

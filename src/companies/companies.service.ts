@@ -95,11 +95,8 @@ export class CompaniesService {
       where:   { owner_id: userId, is_active: true },
       include: {
         _count:      { select: { journal_entries: true } },
-        fiscal_years: {
-          where:   { is_closed: false },
-          orderBy: { start_date: 'desc' },
-          take:    1,
-        },
+        // Tous les exercices : le sélecteur d'exercice de l'en-tête les propose
+        fiscal_years: { orderBy: { start_date: 'desc' } },
       },
       orderBy: { created_at: 'desc' },
     });
@@ -110,6 +107,7 @@ export class CompaniesService {
         company: {
           include: {
             _count: { select: { journal_entries: true } },
+            fiscal_years: { orderBy: { start_date: 'desc' } },
           },
         },
       },
