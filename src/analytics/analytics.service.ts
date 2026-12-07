@@ -436,6 +436,10 @@ export class AnalyticsService {
           break;
         case '5':
           if (c.startsWith('59'))      tresorerieActif += s;     // dépréciations (en déduction)
+          // 58 virements internes : fonds en transit entre deux comptes de trésorerie,
+          // toujours à l'actif quel que soit le sens (comme le bilan SYSCOHADA, poste BS).
+          // Les mettre au passif quand ils sont créditeurs gonflerait actif et passif.
+          else if (c.startsWith('58')) tresorerieActif += s;
           else if (s >= 0)             tresorerieActif += s;
           else                         tresoreriePassif -= s;    // découverts, crédits de trésorerie
           break;
