@@ -1,12 +1,14 @@
 // ── companies/companies.controller.ts ────────────────────────
 import {
   Controller, Get, Post, Patch, Delete,
-  Body, Param, UseGuards,
+  Body, Param, UseGuards, Res,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Throttle }          from '@nestjs/throttler';
 import { IsString, IsDateString, IsOptional } from 'class-validator';
 import { CompaniesService }  from './companies.service';
+import { CompanyExportService } from './company-export.service';
+import type { Response }     from 'express';
 import { CreateCompanyDto, UpdateCompanyDto } from './dto/company.dto';
 import { JwtAuthGuard }      from '../common/guards/jwt-auth.guard';
 import { CompanyAccessGuard } from '../common/guards/company-access.guard';
@@ -29,6 +31,7 @@ export class CompaniesController {
   constructor(
     private readonly service: CompaniesService,
     private readonly limits:  PlanLimitsService,
+    private readonly exporter: CompanyExportService,
   ) {}
 
   // POST /companies
@@ -57,6 +60,17 @@ export class CompaniesController {
   }
 
   // GET /companies/:companyId
+  // GET /companies/:companyId/export-all — réversibilité : toutes les données du dossier
+  @Get(':companyId/export-all')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Exporter toutes les données du dossier (classeur Excel)' })
+  async exportAll(@Param('companyId') companyId: string, @Res() res: Response) {
+    const { filename, buffer } = await this.exporter.exportAll(companyId);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(buffer);
+  }
+
   @Get(':companyId')
   @ApiOperation({ summary: 'Détail d\'une entreprise' })
   findOne(
