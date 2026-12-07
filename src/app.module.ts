@@ -16,6 +16,7 @@ import { SyncModule }        from './sync/sync.module';
 import { SeedModule }        from './seed/seed.module';
 import { SocialModule }      from './social/social.module';
 import { LegalModule }       from './legal/legal.module';
+import { StatsModule } from './stats/stats.module';
 import { BillingModule }     from './billing/billing.module';
 import { WhatsAppModule }    from './whatsapp/whatsapp.module';
 import { EmailModule }       from './email/email.module';
@@ -51,6 +52,7 @@ import { PlanLimitsModule }  from './common/plan/plan-limits.module';
     SyncModule,          // Synchronisation offline mobile
     SocialModule,        // Webhooks réseaux sociaux (ManyChat, Meta)
     LegalModule,         // Pages légales (politique de confidentialité)
+    StatsModule,         // Statistiques agrégées (agent Directeur)
     BillingModule,       // Abonnements & paiements Stripe
     WhatsAppModule,      // Notifications + assistant IA WhatsApp
   ],
