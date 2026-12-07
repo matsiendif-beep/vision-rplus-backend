@@ -19,6 +19,8 @@ import * as argon2       from 'argon2';
 import { PrismaService } from '../prisma/prisma.service';
 import { RegisterDto, LoginDto } from './dto/auth.dto';
 import { OnboardingEmailsService } from '../email/onboarding-emails.service';
+import { EmailService } from '../email/email.service';
+import { RESET_PURPOSE, RESET_TOKEN_TTL, RESET_GENERIC_MESSAGE, resetSecret, resetEmail } from './password-reset';
 
 @Injectable()
 export class AuthService {
@@ -31,6 +33,7 @@ export class AuthService {
     private jwt:     JwtService,
     private config:  ConfigService,
     private onboardingEmails: OnboardingEmailsService,
+    private email: EmailService,
   ) {}
 
   // ── Inscription ────────────────────────────────────────────
@@ -234,6 +237,52 @@ export class AuthService {
 
     this.logger.log(`Mot de passe changé pour l'utilisateur ${userId}`);
     return { message: 'Mot de passe mis à jour avec succès' };
+  }
+
+  // ── Mot de passe oublié ────────────────────────────────────
+  /** Envoie un lien de réinitialisation. Réponse identique que le compte existe ou non. */
+  async requestPasswordReset(rawEmail: string) {
+    const email = rawEmail.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (user?.is_active) {
+      const token = await this.jwt.signAsync(
+        { sub: user.id, purpose: RESET_PURPOSE },
+        { secret: resetSecret(this.config.get('JWT_SECRET')!, user.password_hash), expiresIn: RESET_TOKEN_TTL },
+      );
+      const appUrl = (process.env.APP_URL ?? 'https://www.visionrplus.com').replace(/\/$/, '');
+      const mail = resetEmail(user.first_name, `${appUrl}/auth/reset-password?token=${encodeURIComponent(token)}`);
+      // Sans attendre : le temps de réponse ne révèle pas si le compte existe
+      this.email.send({ to: { email: user.email, name: user.first_name }, ...mail, tags: ['password-reset'] })
+        .then((ok) => this.logger.log(`Lien de réinitialisation ${ok ? 'envoyé' : 'NON envoyé'} à l'utilisateur ${user.id}`));
+    }
+    return { message: RESET_GENERIC_MESSAGE };
+  }
+
+  /** Définit un nouveau mot de passe à partir du lien reçu par email. */
+  async resetPassword(token: string, newPassword: string) {
+    const invalid = new BadRequestException('Ce lien n\'est plus valable. Demandez-en un nouveau depuis « Mot de passe oublié ».');
+    if (newPassword.length < 8) {
+      throw new BadRequestException('Le nouveau mot de passe doit comporter au moins 8 caractères');
+    }
+    const decoded = this.jwt.decode(token) as { sub?: string; purpose?: string } | null;
+    if (!decoded?.sub || decoded.purpose !== RESET_PURPOSE) throw invalid;
+
+    const user = await this.prisma.user.findUnique({ where: { id: decoded.sub } });
+    if (!user?.is_active) throw invalid;
+    try {
+      await this.jwt.verifyAsync(token, { secret: resetSecret(this.config.get('JWT_SECRET')!, user.password_hash) });
+    } catch {
+      throw invalid;
+    }
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      // Recevoir le lien prouve l'accès à la boîte mail
+      data:  { password_hash: await argon2.hash(newPassword), is_verified: true },
+    });
+    this.failedLogins.delete(user.email);
+    this.logger.log(`Mot de passe réinitialisé pour l'utilisateur ${user.id}`);
+    return { message: 'Votre mot de passe a été modifié. Vous pouvez vous connecter.' };
   }
 
   // ── Génération des tokens JWT ──────────────────────────────

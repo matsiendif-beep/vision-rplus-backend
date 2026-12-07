@@ -4,7 +4,7 @@ import {
   UseGuards, HttpCode, HttpStatus,
 } from '@nestjs/common';
 import type { Request } from 'express';
-import { IsString, MinLength } from 'class-validator';
+import { IsEmail, IsString, MinLength, MaxLength } from 'class-validator';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Throttle }      from '@nestjs/throttler';
 import { AuthService }   from './auth.service';
@@ -16,6 +16,15 @@ import { GetUser }       from '../common/decorators';
 class ChangePasswordDto {
   @IsString() current_password: string;
   @IsString() @MinLength(8) new_password: string;
+}
+
+class ForgotPasswordDto {
+  @IsEmail({}, { message: 'Email invalide' }) email: string;
+}
+
+class ResetPasswordDto {
+  @IsString() @MaxLength(2000) token: string;
+  @IsString() @MinLength(8, { message: 'Mot de passe : 8 caractères minimum' }) new_password: string;
 }
 
 class CloseAccountDto {
@@ -65,6 +74,22 @@ export class AuthController {
   @ApiOperation({ summary: 'Connexion et récupération des tokens JWT' })
   login(@Body() dto: LoginDto) {
     return this.authService.login(dto);
+  }
+
+  @Post('forgot-password')
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Recevoir un lien de réinitialisation du mot de passe' })
+  forgotPassword(@Body() dto: ForgotPasswordDto) {
+    return this.authService.requestPasswordReset(dto.email);
+  }
+
+  @Post('reset-password')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Choisir un nouveau mot de passe avec le lien reçu par email' })
+  resetPassword(@Body() dto: ResetPasswordDto) {
+    return this.authService.resetPassword(dto.token, dto.new_password);
   }
 
   @Get('me')
