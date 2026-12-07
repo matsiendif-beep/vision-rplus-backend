@@ -10,7 +10,7 @@ import {
   DEMO_MARKER, DEMO_COMPANY, DEMO_ACCOUNT_CODES, buildDemoEntries, resolveDemoAccounts,
 } from './demo-company';
 
-import { COMPANY_LIMITS, CABINET_EXTRA_COMPANY } from '../common/plan/plan-limits.service';
+import { COMPANY_LIMITS, CABINET_EXTRA_COMPANY, effectivePlan } from '../common/plan/plan-limits.service';
 
 @Injectable()
 export class CompaniesService {
@@ -31,7 +31,7 @@ export class CompaniesService {
       where:  { owner_id: userId, is_active: true },
       select: { rccm: true },
     });
-    const limit   = COMPANY_LIMITS[user!.plan] ?? 1;
+    const limit   = COMPANY_LIMITS[effectivePlan(user!.plan)] ?? 1;
     const current = active.filter((c) => c.rccm !== DEMO_MARKER).length;
 
     if (current >= limit) {

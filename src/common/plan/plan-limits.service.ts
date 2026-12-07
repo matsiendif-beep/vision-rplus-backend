@@ -14,6 +14,22 @@ export const FREE_MONTHLY_ENTRIES = 10;
 export const COMPANY_LIMITS: Record<string, number> = { free: 1, pro: 3, cabinet: 10 };
 export const CABINET_EXTRA_COMPANY = { EUR: 5, XAF: 3000, XOF: 3000 };
 
+/** Fin de l'accès fondateur (phase de lancement) : jusque-là, la formule
+ *  Gratuit a les limites de la formule Pro. FOUNDER_ACCESS_UNTIL (date ISO)
+ *  permet de la déplacer ; une valeur invalide ou vide garde la date par défaut. */
+export const DEFAULT_FOUNDER_ACCESS_UNTIL = '2027-04-01T00:00:00Z';
+
+export function founderAccessUntil(env = process.env.FOUNDER_ACCESS_UNTIL): Date {
+  const d = new Date(env || DEFAULT_FOUNDER_ACCESS_UNTIL);
+  return isNaN(d.getTime()) ? new Date(DEFAULT_FOUNDER_ACCESS_UNTIL) : d;
+}
+
+/** Formule dont on applique les limites (Gratuit → Pro pendant l'accès fondateur). */
+export function effectivePlan(plan: string, now = new Date(), until = founderAccessUntil()): string {
+  return plan === 'free' && now < until ? 'pro' : plan;
+}
+
+
 @Injectable()
 export class PlanLimitsService {
   constructor(private prisma: PrismaService) {}
@@ -31,7 +47,7 @@ export class PlanLimitsService {
       select: { owner_id: true, rccm: true, owner: { select: { plan: true } } },
     });
     if (!company) return { limited: false, used: 0, remaining: Infinity };
-    if (company.rccm === DEMO_MARKER || company.owner.plan !== 'free') {
+    if (company.rccm === DEMO_MARKER || effectivePlan(company.owner.plan) !== 'free') {
       return { limited: false, used: 0, remaining: Infinity };
     }
     const owned = await this.prisma.company.findMany({
