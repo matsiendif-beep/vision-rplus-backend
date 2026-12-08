@@ -17,6 +17,20 @@ import { PrismaService } from '../../prisma/prisma.service';
  *
  * Usage : @UseGuards(JwtAuthGuard, CompanyAccessGuard)
  */
+/**
+ * Requêtes permises à un membre « lecture » : toutes les lectures,
+ * les calculs sans écriture (…/generate), et quitter le dossier
+ * (DELETE …/members/:id, le service vérifie qu'il s'agit de lui).
+ */
+export function isReadOnlyAllowed(method: string, path: string): boolean {
+  const m = method.toUpperCase();
+  if (m === 'GET' || m === 'HEAD' || m === 'OPTIONS') return true;
+  const p = path.split('?')[0];
+  if (m === 'POST' && /\/generate\/?$/.test(p)) return true;
+  if (m === 'DELETE' && /\/members\/[^/]+\/?$/.test(p)) return true;
+  return false;
+}
+
 @Injectable()
 export class CompanyAccessGuard implements CanActivate {
   constructor(private prisma: PrismaService) {}
@@ -51,6 +65,11 @@ export class CompanyAccessGuard implements CanActivate {
     });
     if (!membership || !membership.accepted_at) {
       throw new ForbiddenException("Accès refusé à cette entreprise");
+    }
+
+    // Lecture seule : consulter et exporter uniquement.
+    if (membership.role === 'lecture' && !isReadOnlyAllowed(req.method, req.path ?? req.url ?? '')) {
+      throw new ForbiddenException('Accès en lecture seule : vous pouvez consulter et exporter ce dossier, pas le modifier.');
     }
 
     req.company  = company;

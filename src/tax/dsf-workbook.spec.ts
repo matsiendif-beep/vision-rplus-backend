@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as XLSX from 'xlsx';
 import { buildSyscohadaBalanceSheet, buildSyscohadaIncomeStatement, AccountTotals } from '../journal/syscohada-statements';
 import { buildDsfWorkbook } from './dsf-workbook';
+import { buildSyscohadaCashFlow } from '../journal/syscohada-cashflow';
 
 const bal = (code: string, debit: number, credit: number): AccountTotals => ({ code, label: code, debit, credit });
 
@@ -16,10 +17,10 @@ test('la DSF reprend le bilan et le compte de résultat avec références, notes
   const buf = await buildDsfWorkbook({
     denomination: 'Test SA', pays: 'Gabon', devise: 'XAF',
     exerciceDebut: new Date('2026-01-01'), exerciceFin: new Date('2026-12-31'), exerciceN1Fin: new Date('2025-12-31'),
-  }, buildSyscohadaBalanceSheet(n, n1), buildSyscohadaIncomeStatement(n, n1));
+  }, buildSyscohadaBalanceSheet(n, n1), buildSyscohadaIncomeStatement(n, n1), buildSyscohadaCashFlow(n, n1));
 
   const wb = XLSX.read(buf, { type: 'buffer' });
-  assert.deepEqual(wb.SheetNames, ['Fiche R1', 'Bilan actif', 'Bilan passif', 'Compte de résultat', 'Détail par poste', 'Contrôles']);
+  assert.deepEqual(wb.SheetNames, ['Fiche R1', 'Bilan actif', 'Bilan passif', 'Compte de résultat', 'Tableau des flux', 'Détail par poste', 'Contrôles']);
   const rows = (s: string) => XLSX.utils.sheet_to_json(wb.Sheets[s], { header: 1 }) as any[][];
   const ref = (s: string, r: string) => rows(s).find((x) => x[0] === r)!;
 
@@ -29,5 +30,7 @@ test('la DSF reprend le bilan et le compte de résultat avec références, notes
   assert.equal(ref('Bilan passif', 'DZ')[4], 1_000_000);              // colonne N-1
   assert.equal(ref('Compte de résultat', 'XI')[3], 1_800_000);        // 5 000 000 − 2 800 000 − 400 000
   assert.equal(ref('Bilan passif', 'CJ')[3], 1_800_000);
+  assert.equal(ref('Tableau des flux', 'ZH')[3], 2_100_000);          // banque + caisse N
+  assert.equal(rows('Contrôles').length, 5);
   assert.ok(rows('Contrôles').slice(1).every((r) => r[3] === 'OK'));
 });

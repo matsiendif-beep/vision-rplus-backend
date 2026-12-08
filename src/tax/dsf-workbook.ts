@@ -1,12 +1,14 @@
 // ── tax/dsf-workbook.ts ─────────────────────────────────────
 //  DSF SYSCOHADA révisé (système normal) au format de la liasse :
 //  fiche d'identification, bilan actif, bilan passif, compte de
-//  résultat (références AD…DZ, TA…XI et renvois aux notes), puis
+//  résultat (références AD…DZ, TA…XI et renvois aux notes), tableau
+//  des flux de trésorerie (ZA…ZH, si l'exercice N-1 existe), puis
 //  le détail des comptes par poste et les contrôles de cohérence.
 //  Mise en page propre à Vision R+ (aucun fichier tiers repris).
 // ─────────────────────────────────────────────────────────────
 import ExcelJS from 'exceljs';
 import type { SyscohadaBalanceSheet, SyscohadaIncomeStatement } from '../journal/syscohada-statements';
+import type { SyscohadaCashFlow } from '../journal/syscohada-cashflow';
 
 export interface DsfIdentity {
   denomination : string;
@@ -87,7 +89,9 @@ function bodyRow(ws: ExcelJS.Worksheet, values: (string | number | null)[], tota
 const r0 = (x: number | null | undefined) => (x == null ? null : Math.round(x));
 const show = (ref: string, n: number, n1: number | null) => ref !== 'CJ0' || n !== 0 || (n1 ?? 0) !== 0;
 
-export async function buildDsfWorkbook(id: DsfIdentity, bilan: SyscohadaBalanceSheet, cr: SyscohadaIncomeStatement): Promise<Buffer> {
+export async function buildDsfWorkbook(
+  id: DsfIdentity, bilan: SyscohadaBalanceSheet, cr: SyscohadaIncomeStatement, tft?: SyscohadaCashFlow | null,
+): Promise<Buffer> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Vision R+'; wb.created = new Date();
   const colN  = `EXERCICE AU ${frDate(id.exerciceFin)}`;
@@ -140,6 +144,18 @@ export async function buildDsfWorkbook(id: DsfIdentity, bilan: SyscohadaBalanceS
   tableHead(c, 7, ['REF', 'LIBELLÉS', 'NOTE', `${colN}\nNET`, `${colN1}\nNET`]);
   for (const l of cr.lines) bodyRow(c, [l.ref, l.label, NOTES[l.ref] ?? '', r0(l.n), r0(l.n1)], l.total, 4);
 
+  // ── Tableau des flux de trésorerie (méthode indirecte) ──
+  const f = wb.addWorksheet('Tableau des flux', { pageSetup: page });
+  f.columns = [{ width: 6 }, { width: 70 }, { width: 7 }, { width: 19 }];
+  header(f, 'TABLEAU DES FLUX DE TRÉSORERIE', id, 4);
+  tableHead(f, 7, ['REF', 'LIBELLÉS', 'NOTE', `${colN}`]);
+  if (tft) {
+    for (const l of tft.lines) bodyRow(f, [l.ref, l.label, '', r0(l.n)], l.total, 4);
+  } else {
+    f.addRow([]);
+    f.addRow(['', 'Non calculé : le tableau des flux compare l’exercice à l’exercice précédent (N-1). Créez ou importez la balance N-1 dans Vision R+.']).getCell(2).font = { italic: true, size: 9 };
+  }
+
   // ── Détail des comptes par poste (justification pour le cabinet) ──
   const d = wb.addWorksheet('Détail par poste');
   d.columns = [{ width: 9 }, { width: 10 }, { width: 14 }, { width: 46 }, { width: 18 }, { width: 18 }];
@@ -164,6 +180,7 @@ export async function buildDsfWorkbook(id: DsfIdentity, bilan: SyscohadaBalanceS
       (cj?.n ?? 0) - cr.resultat_net.n, cr.resultat_net.n1 == null ? null : (cj?.n1 ?? 0) - cr.resultat_net.n1],
     ['Comptes non repris dans un poste (à affecter)', bilan.non_classes.length + cr.non_classes.length, null],
   ];
+  if (tft) checks.push(['Tableau des flux : trésorerie de fin (ZH) − trésorerie du bilan (BT − DT) = 0', tft.ecart, null]);
   for (const [label, n, n1] of checks) {
     const ok = Math.abs(n) < 1 && (n1 == null || Math.abs(n1) < 1);
     bodyRow(k, [label, r0(n), r0(n1), ok ? 'OK' : 'À REVOIR'], false, 2);
@@ -171,6 +188,8 @@ export async function buildDsfWorkbook(id: DsfIdentity, bilan: SyscohadaBalanceS
     cell.font = { bold: true, size: 9, color: { argb: ok ? 'FF15803D' : 'FFB91C1C' } };
     cell.alignment = { horizontal: 'center' };
   }
+
+  if (!tft) bodyRow(k, ['Tableau des flux : non calculé (exercice N-1 absent)', null, null, 'N-1 ?'], false, 2);
 
   return Buffer.from(await wb.xlsx.writeBuffer());
 }

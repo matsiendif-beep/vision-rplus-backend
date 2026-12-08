@@ -39,7 +39,7 @@ export class DsfExportService {
       exerciceDebut: fy.start_date,
       exerciceFin:   fy.end_date,
       exerciceN1Fin: n1End && !isNaN(n1End.getTime()) ? n1End : null,
-    }, bs.syscohada, is.syscohada);
+    }, bs.syscohada, is.syscohada, bs.syscohada_cashflow ?? null);
 
     const slug = company.name.normalize('NFD').replace(/[^\w]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'dossier';
     return { filename: `DSF_${slug}_${fy.end_date.toISOString().slice(0, 4)}.xlsx`, buffer };

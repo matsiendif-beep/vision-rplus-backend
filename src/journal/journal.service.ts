@@ -6,6 +6,7 @@ import { PrismaService }    from '../prisma/prisma.service';
 import { AccountingEngine, PeriodAccountTotals } from './accounting.engine';
 import { balanceSheetFrom, incomeStatementFrom } from './statement-builders';
 import { buildSyscohadaBalanceSheet, buildSyscohadaIncomeStatement } from './syscohada-statements';
+import { buildSyscohadaCashFlow } from './syscohada-cashflow';
 import { PlanSystem } from '../accounting-plans';
 import { PlanLimitsService } from '../common/plan/plan-limits.service';
 import {
@@ -529,6 +530,8 @@ export class JournalService {
       out.syscohada = kind === 'income'
         ? buildSyscohadaIncomeStatement(rowsN, rowsN1)
         : buildSyscohadaBalanceSheet(rowsN, rowsN1);
+      // Tableau des flux de trésorerie : nécessite les soldes N-1
+      if (kind === 'balance' && rowsN1) out.syscohada_cashflow = buildSyscohadaCashFlow(rowsN, rowsN1, out.syscohada);
     }
     return out;
   }
